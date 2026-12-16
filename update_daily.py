@@ -89,6 +89,7 @@ def tushare_daily(token):
     out = {}
     for dt, m in by_day.items():
         amt = flow = 0.0
+        n_share = 0
         for c, _ in ETFS:
             r = m.get(ts_code(c))
             if not r:
@@ -96,9 +97,16 @@ def tushare_daily(token):
             amt += float(r["amount"] or 0) / 1e5
             ds = sh.get(ts_code(c), {})
             cur = ds.get(dt)
-            before = [x for x in ds if x < dt]
+            # 必须升序：fund_share 返回按日期倒序，未排序取 [-1] 会拿到最早的份额，
+            # 于是 Δ份额 变成累计增量（曾把 11-23 净流入算成 2763 亿）
+            before = sorted(x for x in ds if x < dt)
             if cur is not None and before:
+                n_share += 1
                 flow += (cur - ds[before[-1]]) * float(r["close"] or 0) / 10000.0
+        if n_share == 0:
+            # 份额未取到（token 权限/接口空返回），宁可跳过也不写 0
+            print(f"  [warn] {dt} 份额为空，跳过该日")
+            continue
         out[dt] = {"amount": round(amt, 2), "netflow": round(flow, 2)}
     return out
 
@@ -150,8 +158,9 @@ def update_daily(D, token, daily=None):
             for i in range(len(dd["dates"]))]
     known = {s["date"] for s in c["support"]}
     n = len(new)
+    # 含前一日回填（历史曾因 -2 切片永久漏掉 11-19/11-20），只排除当日避免用未定稿份额
     c["support"] += [{"date": h["date"], "amount": h["amount"], "netflow": h["netflow"]}
-                     for h in hist[len(hist) - n:-2] if h["netflow"] > 100 and h["date"] not in known]
+                     for h in hist[len(hist) - n - 1:-1] if h["netflow"] > 100 and h["date"] not in known]
     recent = hist[-2:]
     for h in recent:
         h["amountPct"] = round(sum(1 for s in hist if s["amount"] < h["amount"]) / len(hist) * 100, 1)
@@ -234,9 +243,15 @@ def update_broad(D, token, trading_days):
             print(f"  {d} 份额未发布，跳过（次日自动补）")
             continue
         cats_sum = {c: 0.0 for c in cats}
+        n_match = 0
         for code, cat in uni.items():
             if code in sh and code in prev_sh and code in px:
+                n_match += 1
                 cats_sum[cat] += (sh[code] - prev_sh[code]) * px[code] / 10000.0
+        if n_match < len(uni) * 0.5:
+            # 份额/价格覆盖不足（接口空返回或权限问题）→ 跳过，不写 0 行污染累计
+            print(f"  [warn] {d} 仅 {n_match}/{len(uni)} 只匹配，跳过")
+            continue
         iso = f"{d[:4]}-{d[4:6]}-{d[6:]}"
         bd["dates"].append(iso)
         for c in cats:
